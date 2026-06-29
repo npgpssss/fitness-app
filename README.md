@@ -13,7 +13,8 @@ Open `http://localhost:3000`.
 
 ## Features
 
-- Daily log form for date, weight, workout, cigarettes, reward, and notes
+- Daily log form for date, weight, multiple workout body parts, cigarettes, reward, and notes
+- Cigarette count appears only after choosing that cigarettes were used that day
 - localStorage persistence
 - Edit/delete history records
 - Weekly dashboard stats

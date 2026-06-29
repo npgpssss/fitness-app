@@ -42,7 +42,8 @@ type FitnessRecord = {
   id: string;
   date: string;
   weight: number;
-  workout: Workout;
+  workout: Workout[];
+  smoked: boolean;
   cigarettes: number;
   reward: boolean;
   notes: string;
@@ -52,7 +53,8 @@ type FitnessRecord = {
 type FormState = {
   date: string;
   weight: string;
-  workout: string;
+  workout: Workout[];
+  smoked: "yes" | "no";
   cigarettes: string;
   reward: "yes" | "no";
   notes: string;
@@ -91,8 +93,9 @@ function createEmptyForm(): FormState {
   return {
     date: getTodayDateValue(),
     weight: "",
-    workout: "",
-    cigarettes: "0",
+    workout: [],
+    smoked: "no",
+    cigarettes: "",
     reward: "no",
     notes: ""
   };
@@ -152,20 +155,42 @@ function sortRecords(records: FitnessRecord[]) {
   });
 }
 
-function isFitnessRecord(value: unknown): value is FitnessRecord {
-  if (!value || typeof value !== "object") return false;
+function normalizeWorkouts(value: unknown): Workout[] {
+  if (typeof value === "string" && workoutOptions.includes(value as Workout)) {
+    return [value as Workout];
+  }
+
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return value.filter((item): item is Workout => typeof item === "string" && workoutOptions.includes(item as Workout));
+}
+
+function normalizeFitnessRecord(value: unknown): FitnessRecord | null {
+  if (!value || typeof value !== "object") return null;
 
   const record = value as FitnessRecord;
-  return (
+  const workouts = normalizeWorkouts(record.workout);
+
+  if (
     typeof record.id === "string" &&
     typeof record.date === "string" &&
     typeof record.weight === "number" &&
-    workoutOptions.includes(record.workout) &&
+    workouts.length > 0 &&
     typeof record.cigarettes === "number" &&
     typeof record.reward === "boolean" &&
     typeof record.notes === "string" &&
     typeof record.createdAt === "string"
-  );
+  ) {
+    return {
+      ...record,
+      workout: workouts,
+      smoked: typeof record.smoked === "boolean" ? record.smoked : record.cigarettes > 0
+    };
+  }
+
+  return null;
 }
 
 function validateForm(form: FormState): FormErrors {
@@ -177,8 +202,8 @@ function validateForm(form: FormState): FormErrors {
     errors.date = "Date is required.";
   }
 
-  if (!form.workout) {
-    errors.workout = "Workout is required.";
+  if (form.workout.length === 0) {
+    errors.workout = "Select at least one workout option.";
   }
 
   if (form.weight.trim() === "" || !Number.isFinite(weight)) {
@@ -187,15 +212,28 @@ function validateForm(form: FormState): FormErrors {
     errors.weight = "Weight cannot be negative.";
   }
 
-  if (form.cigarettes.trim() === "" || !Number.isFinite(cigarettes)) {
-    errors.cigarettes = "Cigarettes must be a number.";
-  } else if (cigarettes < 0) {
-    errors.cigarettes = "Cigarettes cannot be negative.";
-  } else if (!Number.isInteger(cigarettes)) {
-    errors.cigarettes = "Cigarettes must be a whole number.";
+  if (form.smoked === "yes") {
+    if (form.cigarettes.trim() === "" || !Number.isFinite(cigarettes)) {
+      errors.cigarettes = "Cigarettes must be a number.";
+    } else if (cigarettes < 0) {
+      errors.cigarettes = "Cigarettes cannot be negative.";
+    } else if (!Number.isInteger(cigarettes)) {
+      errors.cigarettes = "Cigarettes must be a whole number.";
+    }
   }
 
   return errors;
+}
+
+function formatWorkoutList(workouts: Workout[]) {
+  return workouts.join(", ");
+}
+
+function formatLastWorkout(workouts?: Workout[]) {
+  if (!workouts || workouts.length === 0) return "No workout yet";
+
+  const activeWorkouts = workouts.filter((workout) => workout !== "Rest");
+  return activeWorkouts.length > 0 ? formatWorkoutList(activeWorkouts) : "Rest";
 }
 
 function FieldTitle({ label }: { label: string }) {
@@ -394,7 +432,7 @@ export function FitnessTracker() {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          setRecords(sortRecords(parsed.filter(isFitnessRecord)));
+          setRecords(sortRecords(parsed.map(normalizeFitnessRecord).filter((record): record is FitnessRecord => Boolean(record))));
         }
       } catch {
         setRecords([]);
@@ -415,10 +453,10 @@ export function FitnessTracker() {
     const latestRecord = sortedRecords[0];
     const weekBounds = getWeekBounds(new Date());
     const currentWeekRecords = sortedRecords.filter((record) => isSameWeek(record.date, weekBounds));
-    const workoutDaysThisWeek = currentWeekRecords.filter((record) => record.workout !== "Rest").length;
+    const workoutDaysThisWeek = currentWeekRecords.filter((record) => record.workout.some((workout) => workout !== "Rest")).length;
     const cigarettesThisWeek = currentWeekRecords.reduce((total, record) => total + record.cigarettes, 0);
     const rewardsThisWeek = currentWeekRecords.filter((record) => record.reward).length;
-    const lastWorkout = sortedRecords.find((record) => record.workout !== "Rest");
+    const lastWorkout = sortedRecords.find((record) => record.workout.some((workout) => workout !== "Rest"));
     const averageWeight =
       sortedRecords.length > 0
         ? sortedRecords.reduce((total, record) => total + record.weight, 0) / sortedRecords.length
@@ -430,15 +468,46 @@ export function FitnessTracker() {
       workoutDaysThisWeek,
       cigarettesThisWeek,
       rewardsThisWeek,
-      lastWorkout: lastWorkout?.workout ?? "No workout yet",
+      lastWorkout: formatLastWorkout(lastWorkout?.workout),
       averageWeight: averageWeight === null ? "No data" : `${averageWeight.toFixed(1)} kg`,
       recordCount: sortedRecords.length
     };
   }, [sortedRecords]);
 
-  function updateFormField(field: keyof FormState, value: string) {
+  function updateFormField(field: Exclude<keyof FormState, "workout">, value: string) {
     setForm((current) => ({ ...current, [field]: value }));
     setErrors((current) => ({ ...current, [field]: undefined }));
+  }
+
+  function toggleWorkout(workout: Workout) {
+    setForm((current) => {
+      if (workout === "Rest") {
+        return {
+          ...current,
+          workout: current.workout.includes("Rest") ? [] : ["Rest"]
+        };
+      }
+
+      const withoutRest = current.workout.filter((item) => item !== "Rest");
+      const nextWorkout = withoutRest.includes(workout)
+        ? withoutRest.filter((item) => item !== workout)
+        : [...withoutRest, workout];
+
+      return {
+        ...current,
+        workout: nextWorkout
+      };
+    });
+    setErrors((current) => ({ ...current, workout: undefined }));
+  }
+
+  function handleSmokedChange(value: "yes" | "no") {
+    setForm((current) => ({
+      ...current,
+      smoked: value,
+      cigarettes: value === "yes" ? current.cigarettes : ""
+    }));
+    setErrors((current) => ({ ...current, smoked: undefined, cigarettes: undefined }));
   }
 
   function resetForm() {
@@ -463,8 +532,9 @@ export function FitnessTracker() {
       id: existing?.id ?? createId(),
       date: form.date,
       weight: Number(form.weight),
-      workout: form.workout as Workout,
-      cigarettes: Number(form.cigarettes),
+      workout: form.workout,
+      smoked: form.smoked === "yes",
+      cigarettes: form.smoked === "yes" ? Number(form.cigarettes) : 0,
       reward: form.reward === "yes",
       notes: form.notes.trim(),
       createdAt: existing?.createdAt ?? new Date().toISOString()
@@ -480,7 +550,8 @@ export function FitnessTracker() {
       date: record.date,
       weight: String(record.weight),
       workout: record.workout,
-      cigarettes: String(record.cigarettes),
+      smoked: record.smoked || record.cigarettes > 0 ? "yes" : "no",
+      cigarettes: record.smoked || record.cigarettes > 0 ? String(record.cigarettes) : "",
       reward: record.reward ? "yes" : "no",
       notes: record.notes
     });
@@ -679,39 +750,69 @@ export function FitnessTracker() {
                 </div>
               </div>
 
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-2">
-                  <FieldTitle label="Workout body part" />
-                  <Select
-                    aria-label="Workout body part"
-                    className={inputClass}
-                    value={form.workout}
-                    onChange={(event) => updateFormField("workout", event.target.value)}
-                  >
-                    <option value="">Select workout</option>
-                    {workoutOptions.map((workout) => (
-                      <option key={workout} value={workout}>
+              <div className="space-y-2">
+                <FieldTitle label="Workout body parts" />
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" role="group" aria-label="Workout body parts">
+                  {workoutOptions.map((workout) => {
+                    const selected = form.workout.includes(workout);
+
+                    return (
+                      <button
+                        key={workout}
+                        type="button"
+                        aria-pressed={selected}
+                        className={cn(
+                          "min-h-11 rounded-2xl border px-3 text-sm font-black transition duration-300 hover:scale-[1.02] focus:outline-none focus:ring-4",
+                          selected
+                            ? "border-cyan-300/70 bg-cyan-300/12 text-white shadow-[0_0_28px_rgba(0,229,255,0.18)] focus:ring-cyan-300/25"
+                            : "border-white/10 bg-[#0F1117]/90 text-[#A0A0A0] hover:border-purple-300/45 hover:bg-purple-400/10 hover:text-white focus:ring-purple-300/20"
+                        )}
+                        onClick={() => toggleWorkout(workout)}
+                      >
                         {workout}
-                      </option>
-                    ))}
+                      </button>
+                    );
+                  })}
+                </div>
+                <ErrorText message={errors.workout} />
+              </div>
+
+              <div className={cn("grid gap-4", form.smoked === "yes" ? "sm:grid-cols-2" : "sm:grid-cols-1")}>
+                <div className="space-y-2">
+                  <FieldTitle label="Cigarettes today" />
+                  <Select
+                    aria-label="Cigarettes today"
+                    className={inputClass}
+                    value={form.smoked}
+                    onChange={(event) => handleSmokedChange(event.target.value as "yes" | "no")}
+                  >
+                    <option value="no">No</option>
+                    <option value="yes">Yes</option>
                   </Select>
-                  <ErrorText message={errors.workout} />
                 </div>
 
-                <div className="space-y-2">
-                  <FieldTitle label="Cigarettes count" />
-                  <Input
-                    aria-label="Cigarettes count"
-                    className={inputClass}
-                    inputMode="numeric"
-                    min="0"
-                    step="1"
-                    type="number"
-                    value={form.cigarettes}
-                    onChange={(event) => updateFormField("cigarettes", event.target.value)}
-                  />
-                  <ErrorText message={errors.cigarettes} />
-                </div>
+                {form.smoked === "yes" ? (
+                  <motion.div
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.22, ease: "easeOut" }}
+                    className="space-y-2"
+                  >
+                    <FieldTitle label="Cigarettes count" />
+                    <Input
+                      aria-label="Cigarettes count"
+                      className={inputClass}
+                      inputMode="numeric"
+                      min="0"
+                      step="1"
+                      type="number"
+                      value={form.cigarettes}
+                      placeholder="0"
+                      onChange={(event) => updateFormField("cigarettes", event.target.value)}
+                    />
+                    <ErrorText message={errors.cigarettes} />
+                  </motion.div>
+                ) : null}
               </div>
 
               <div className="space-y-2">
@@ -802,7 +903,7 @@ export function FitnessTracker() {
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                       <div>
                         <p className="text-lg font-black text-white">{formatDisplayDate(record.date)}</p>
-                        <p className="mt-1 text-sm font-bold text-cyan-100/80">{record.workout}</p>
+                        <p className="mt-1 text-sm font-bold text-cyan-100/80">{formatWorkoutList(record.workout)}</p>
                       </div>
 
                       <div className="flex gap-2">
@@ -836,7 +937,9 @@ export function FitnessTracker() {
                       </div>
                       <div className="rounded-2xl border border-white/8 bg-black/20 p-3">
                         <dt className="font-bold text-[#A0A0A0]">Cigarettes</dt>
-                        <dd className="mt-1 font-black text-white">{record.cigarettes}</dd>
+                        <dd className="mt-1 font-black text-white">
+                          {record.smoked || record.cigarettes > 0 ? record.cigarettes : "No"}
+                        </dd>
                       </div>
                       <div className="rounded-2xl border border-white/8 bg-black/20 p-3">
                         <dt className="font-bold text-[#A0A0A0]">Reward</dt>
